@@ -1,0 +1,318 @@
+rules_version = '2';
+
+// Assumed Data Model (PatternPulse NSE — database: patternpulse-db):
+// - /watchlists/{watchlistId}: ownerId (string, immutable), name (string <= 80), symbols (list<=200 of string), notes (opt string <= 1000), createdAt (ISO-8601 string, immutable), updatedAt (ISO-8601 string).
+// - /savedScreens/{screenId}: ownerId (string, immutable), name (string <= 80), description (opt string <= 300), baseScreen (opt string <= 40), stages/patternTypes/sectors/indices (opt list<=40 of string), filters (map<=40 keys or list<=40), sortBy (opt string <= 40), sortDir (opt 'asc'|'desc'), resolution (opt string <= 16), isPinned (opt bool), createdAt (ISO-8601 string, immutable), updatedAt (ISO-8601 string).
+// - /paperAccounts/{accountId}: id (opt string <= 128, immutable), ownerId (string, immutable), name (string <= 80), startingCapital (number >= 1000), cashBalance (number >= -1000000000 to permit short-cover fills), realizedPnl (number), currency ('INR', immutable), createdAt (ISO-8601 string, immutable), updatedAt (ISO-8601 string). Deterministic client ID 'default_' + uid bound to caller UID to prevent squatting.
+// - /paperOrders/{orderId}: ownerId (string, immutable), accountId (string <= 128, immutable, verified owned parent), symbol (string <= 32, immutable), side ('BUY'|'SELL', immutable), orderType ('MARKET'|'LIMIT'|'STOP'|'STOP_LIMIT', immutable), product ('CNC'|'MIS', immutable), quantity (number >= 1, immutable), price/triggerPrice/avgFillPrice/stopLoss/target (opt number > 0), filledQuantity (opt number 0..quantity), status ('OPEN'|'FILLED'|'CANCELLED'|'REJECTED'), patternTag (opt string <= 64), notes (opt string <= 500), sourceMode (opt 'LIVE'|'REPLAY', immutable), createdAt (ISO-8601 string, immutable), updatedAt (ISO-8601 string).
+// - /paperPositions/{positionId}: deterministic key '{accountId}_{symbol}_{product}' verified on create; ownerId (string, immutable), accountId (string <= 128, immutable, verified owned parent), symbol (string <= 32, immutable), product ('CNC'|'MIS', immutable), quantity (number), avgEntryPrice (number >= 0), realizedPnl (number), stopLoss/target (opt number > 0), patternTag (opt string <= 64), openedAt (ISO-8601 string, immutable), updatedAt (ISO-8601 string).
+// - /backtestRuns/{runId}: ownerId (string, immutable), name (string <= 100), config (map <= 40), metrics (map <= 40), tradeCount (number >= 0), provenance (opt map <= 16 or null), createdAt (ISO-8601 string, immutable).
+// - /tickArchives/{archiveId}: server-owned tick/bar archive metadata (clients read-only; all client writes denied).
+// - /userSettings/{userId}: keyed by auth UID; non-secret display preferences only (ownerId immutable, theme 'light'|'dark', defaultCapital >= 1000, defaultRiskPct 0.1..10, defaultResolution, defaultUniverse, driveFolderId, driveFolderName, compactTables, showFallbackBanner, updatedAt). No brokerage credentials or tokens allowed.
+//
+// Access Matrix:
+// - watchlists, savedScreens, backtestRuns: get/list/create/update/delete -> owner only (ownerId == request.auth.uid).
+// - paperAccounts: get/list/update/delete -> owner only; create -> owner only + anti-squatting ID guard for 'default_*'/'acct_*'.
+// - paperOrders: get/list/delete -> owner only; create -> owner only + ownsPaperAccount(accountId); update -> owner only + immutable core terms + only OPEN orders may transition status.
+// - paperPositions: get/list/update/delete -> owner only; create -> owner only + ownsPaperAccount(accountId) + deterministic positionId == accountId + '_' + symbol + '_' + product.
+// - tickArchives: get/list -> authenticated users; create/update/delete -> denied (server Admin SDK only).
+// - userSettings/{userId}: get -> owner (handles resource == null); list -> owner (resource.data.ownerId == request.auth.uid); create/update/delete -> owner only.
+// - All other paths: denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isExistingOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function ownsPaperAccount(accountId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/paperAccounts/$(accountId))
+        && get(/databases/$(database)/documents/paperAccounts/$(accountId)).data.ownerId == request.auth.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidIsoString(val) {
+      return val is string && val.size() >= 10 && val.size() <= 64
+        && val.matches("^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])(T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d([.]\\d{1,6})?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d))?$");
+    }
+
+    function isValidSymbol(val) {
+      return val is string && val.size() >= 1 && val.size() <= 32
+        && val.matches("^[A-Z0-9.&\\^-]+$");
+    }
+
+    function isValidStringBounds(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isValidWatchlist(data) {
+      return hasRequiredFields(data, ['ownerId', 'name', 'symbols', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(data, ['ownerId', 'name', 'symbols', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidNonEmptyString(data.name, 80)
+        && data.symbols is list && data.symbols.size() <= 200
+        && (!('notes' in data) || isValidStringBounds(data.notes, 1000))
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidSavedScreen(data) {
+      return hasRequiredFields(data, ['ownerId', 'name', 'filters', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'name', 'description', 'baseScreen', 'stages', 'patternTypes',
+          'sectors', 'indices', 'filters', 'sortBy', 'sortDir', 'resolution',
+          'isPinned', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidNonEmptyString(data.name, 80)
+        && (!('description' in data) || isValidStringBounds(data.description, 300))
+        && (!('baseScreen' in data) || isValidStringBounds(data.baseScreen, 40))
+        && (!('stages' in data) || (data.stages is list && data.stages.size() <= 20))
+        && (!('patternTypes' in data) || (data.patternTypes is list && data.patternTypes.size() <= 20))
+        && (!('sectors' in data) || (data.sectors is list && data.sectors.size() <= 40))
+        && (!('indices' in data) || (data.indices is list && data.indices.size() <= 40))
+        && ((data.filters is map && data.filters.size() <= 40) || (data.filters is list && data.filters.size() <= 40))
+        && (!('sortBy' in data) || isValidStringBounds(data.sortBy, 40))
+        && (!('sortDir' in data) || data.sortDir in ['asc', 'desc'])
+        && (!('resolution' in data) || isValidStringBounds(data.resolution, 16))
+        && (!('isPinned' in data) || data.isPinned is bool)
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidPaperAccount(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'name', 'startingCapital', 'cashBalance',
+          'realizedPnl', 'currency', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'id', 'ownerId', 'name', 'startingCapital', 'cashBalance',
+          'realizedPnl', 'currency', 'createdAt', 'updatedAt'
+        ])
+        && (!('id' in data) || isValidNonEmptyString(data.id, 128))
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidNonEmptyString(data.name, 80)
+        && data.startingCapital is number && data.startingCapital >= 1000 && data.startingCapital <= 100000000000
+        && data.cashBalance is number && data.cashBalance >= -1000000000 && data.cashBalance <= 100000000000
+        && data.realizedPnl is number && data.realizedPnl >= -100000000000 && data.realizedPnl <= 100000000000
+        && data.currency == 'INR'
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidPaperOrder(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'accountId', 'symbol', 'side', 'orderType',
+          'product', 'quantity', 'status', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'accountId', 'symbol', 'side', 'orderType', 'product',
+          'quantity', 'price', 'triggerPrice', 'avgFillPrice', 'filledQuantity',
+          'status', 'stopLoss', 'target', 'patternTag', 'notes', 'sourceMode',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidNonEmptyString(data.accountId, 128)
+        && isValidSymbol(data.symbol)
+        && data.side in ['BUY', 'SELL']
+        && data.orderType in ['MARKET', 'LIMIT', 'STOP', 'STOP_LIMIT']
+        && data.product in ['CNC', 'MIS']
+        && data.quantity is number && data.quantity >= 1 && data.quantity <= 10000000
+        && (!('price' in data) || (data.price is number && data.price > 0 && data.price <= 10000000))
+        && (!('triggerPrice' in data) || (data.triggerPrice is number && data.triggerPrice > 0 && data.triggerPrice <= 10000000))
+        && (!('avgFillPrice' in data) || (data.avgFillPrice is number && data.avgFillPrice > 0 && data.avgFillPrice <= 10000000))
+        && (!('filledQuantity' in data) || (data.filledQuantity is number && data.filledQuantity >= 0 && data.filledQuantity <= data.quantity))
+        && data.status in ['OPEN', 'FILLED', 'CANCELLED', 'REJECTED']
+        && (!('stopLoss' in data) || (data.stopLoss is number && data.stopLoss > 0 && data.stopLoss <= 10000000))
+        && (!('target' in data) || (data.target is number && data.target > 0 && data.target <= 10000000))
+        && (!('patternTag' in data) || isValidStringBounds(data.patternTag, 64))
+        && (!('notes' in data) || isValidStringBounds(data.notes, 500))
+        && (!('sourceMode' in data) || data.sourceMode in ['LIVE', 'REPLAY'])
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidPaperPosition(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'accountId', 'symbol', 'product', 'quantity',
+          'avgEntryPrice', 'realizedPnl', 'openedAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'accountId', 'symbol', 'product', 'quantity',
+          'avgEntryPrice', 'realizedPnl', 'stopLoss', 'target', 'patternTag',
+          'openedAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidNonEmptyString(data.accountId, 128)
+        && isValidSymbol(data.symbol)
+        && data.product in ['CNC', 'MIS']
+        && data.quantity is number && data.quantity >= -10000000 && data.quantity <= 10000000
+        && data.avgEntryPrice is number && data.avgEntryPrice >= 0 && data.avgEntryPrice <= 10000000
+        && data.realizedPnl is number && data.realizedPnl >= -100000000000 && data.realizedPnl <= 100000000000
+        && (!('stopLoss' in data) || (data.stopLoss is number && data.stopLoss > 0 && data.stopLoss <= 10000000))
+        && (!('target' in data) || (data.target is number && data.target > 0 && data.target <= 10000000))
+        && (!('patternTag' in data) || isValidStringBounds(data.patternTag, 64))
+        && isValidIsoString(data.openedAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidBacktestRun(data) {
+      return hasRequiredFields(data, ['ownerId', 'name', 'config', 'metrics', 'tradeCount', 'createdAt'])
+        && hasOnlyAllowedFields(data, ['ownerId', 'name', 'config', 'metrics', 'tradeCount', 'provenance', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidNonEmptyString(data.name, 100)
+        && data.config is map && data.config.size() <= 40
+        && data.metrics is map && data.metrics.size() <= 40
+        && data.tradeCount is number && data.tradeCount >= 0 && data.tradeCount <= 100000
+        && (!('provenance' in data) || data.provenance == null || (data.provenance is map && data.provenance.size() <= 16))
+        && isValidIsoString(data.createdAt);
+    }
+
+    function isValidUserSettings(data) {
+      return hasRequiredFields(data, ['ownerId', 'theme', 'defaultCapital', 'updatedAt'])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'theme', 'defaultResolution', 'defaultCapital', 'defaultRiskPct',
+          'defaultUniverse', 'driveFolderId', 'driveFolderName', 'compactTables',
+          'showFallbackBanner', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.theme in ['light', 'dark']
+        && (!('defaultResolution' in data) || isValidStringBounds(data.defaultResolution, 16))
+        && data.defaultCapital is number && data.defaultCapital >= 1000 && data.defaultCapital <= 100000000000
+        && (!('defaultRiskPct' in data) || (data.defaultRiskPct is number && data.defaultRiskPct >= 0.1 && data.defaultRiskPct <= 10))
+        && (!('defaultUniverse' in data) || isValidStringBounds(data.defaultUniverse, 64))
+        && (!('driveFolderId' in data) || isValidStringBounds(data.driveFolderId, 128))
+        && (!('driveFolderName' in data) || isValidStringBounds(data.driveFolderName, 120))
+        && (!('compactTables' in data) || data.compactTables is bool)
+        && (!('showFallbackBanner' in data) || data.showFallbackBanner is bool)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    match /watchlists/{watchlistId} {
+      allow get, list: if isExistingOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidWatchlist(request.resource.data);
+      allow update: if isExistingOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidWatchlist(request.resource.data);
+      allow delete: if isExistingOwner();
+    }
+
+    match /savedScreens/{screenId} {
+      allow get, list: if isExistingOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidSavedScreen(request.resource.data);
+      allow update: if isExistingOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidSavedScreen(request.resource.data);
+      allow delete: if isExistingOwner();
+    }
+
+    match /paperAccounts/{accountId} {
+      allow get: if isAuthenticated() && (
+        (resource == null && accountId == 'default_' + request.auth.uid)
+        || (resource != null && resource.data.ownerId == request.auth.uid)
+      );
+      allow list: if isExistingOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && (accountId == 'default_' + request.auth.uid || (!accountId.matches('^default_.*') && !accountId.matches('^acct_.*') && !accountId.matches('.*_.*')))
+        && (!('id' in request.resource.data) || request.resource.data.id == accountId)
+        && isValidPaperAccount(request.resource.data);
+      allow update: if isExistingOwner()
+        && areImmutableFieldsUnchanged(['id', 'ownerId', 'createdAt', 'currency', 'startingCapital'])
+        && isValidPaperAccount(request.resource.data);
+      allow delete: if isExistingOwner();
+    }
+
+    match /paperOrders/{orderId} {
+      allow get, list: if isExistingOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && ownsPaperAccount(request.resource.data.accountId)
+        && (request.resource.data.status == 'FILLED' || !('filledQuantity' in request.resource.data) || request.resource.data.filledQuantity == 0)
+        && isValidPaperOrder(request.resource.data);
+      allow update: if isExistingOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'accountId', 'symbol', 'side', 'orderType', 'product', 'quantity', 'sourceMode', 'createdAt'])
+        && (resource.data.status == 'OPEN' || areImmutableFieldsUnchanged(['status', 'avgFillPrice', 'filledQuantity', 'price', 'triggerPrice']))
+        && isValidPaperOrder(request.resource.data);
+      allow delete: if isExistingOwner();
+    }
+
+    match /paperPositions/{positionId} {
+      allow get: if isAuthenticated() && (
+        (resource == null && positionId.matches('^default_' + request.auth.uid + '_.*'))
+        || (resource != null && resource.data.ownerId == request.auth.uid)
+      );
+      allow list: if isExistingOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && ownsPaperAccount(request.resource.data.accountId)
+        && positionId == request.resource.data.accountId + '_' + request.resource.data.symbol + '_' + request.resource.data.product
+        && isValidPaperPosition(request.resource.data);
+      allow update: if isExistingOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'accountId', 'symbol', 'product', 'openedAt'])
+        && isValidPaperPosition(request.resource.data);
+      allow delete: if isExistingOwner();
+    }
+
+    match /backtestRuns/{runId} {
+      allow get, list: if isExistingOwner();
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidBacktestRun(request.resource.data);
+      allow update: if isExistingOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidBacktestRun(request.resource.data);
+      allow delete: if isExistingOwner();
+    }
+
+    match /tickArchives/{archiveId} {
+      allow get, list: if isAuthenticated();
+      allow create, update, delete: if false;
+    }
+
+    match /userSettings/{userId} {
+      allow get: if isOwner(userId) && (resource == null || resource.data.ownerId == request.auth.uid);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidUserSettings(request.resource.data);
+      allow update: if isOwner(userId)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidUserSettings(request.resource.data);
+      allow delete: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

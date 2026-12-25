@@ -1,0 +1,40 @@
+{
+  "name": "patternpulse",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "NSE Base & Breakout Pattern Screener, Intraday Replay & Paper Trading Desk",
+  "scripts": {
+    "build": "vite build",
+    "start": "node server.js",
+    "dev": "vite",
+    "check": "tsc --noEmit",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "firebase": "^11.6.0",
+    "firebase-admin": "^13.2.0",
+    "lightweight-charts": "^5.0.3",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "recharts": "^2.15.1",
+    "ws": "^8.18.1"
+  },
+  "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.13.4",
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3",
+    "@types/ws": "^8.5.14",
+    "@vitejs/plugin-react": "^4.3.4",
+    "eslint": "^9.20.1",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

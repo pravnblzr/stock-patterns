@@ -1,0 +1,196 @@
+{
+  "projectId": "involuted-bebop-qc43l",
+  "databaseId": "patternpulse-db",
+  "version": "1",
+  "entities": {
+    "Watchlist": {
+      "title": "Watchlist",
+      "description": "User-owned curated list of NSE equity symbols for screening and monitoring.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Authenticated user UID." },
+        "name": { "type": "string", "maxLength": 80 },
+        "symbols": { "type": "array", "items": { "type": "string" }, "maxItems": 200 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "symbols", "createdAt", "updatedAt"]
+    },
+    "SavedScreen": {
+      "title": "SavedScreen",
+      "description": "User-owned custom screener definition with pattern stage and metric filter predicates.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Authenticated user UID." },
+        "name": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "baseScreen": { "type": "string", "maxLength": 40 },
+        "stages": { "type": "array", "items": { "type": "string" } },
+        "patternTypes": { "type": "array", "items": { "type": "string" } },
+        "sectors": { "type": "array", "items": { "type": "string" } },
+        "indices": { "type": "array", "items": { "type": "string" } },
+        "filters": { "oneOf": [{ "type": "object" }, { "type": "array", "items": { "type": "object" } }] },
+        "sortBy": { "type": "string" },
+        "sortDir": { "type": "string", "enum": ["asc", "desc"] },
+        "resolution": { "type": "string" },
+        "isPinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "filters", "createdAt", "updatedAt"]
+    },
+    "PaperAccount": {
+      "title": "PaperAccount",
+      "description": "Virtual trading ledger summary for paper execution and performance tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "description": "Authenticated user UID." },
+        "name": { "type": "string", "maxLength": 80 },
+        "startingCapital": { "type": "number", "minimum": 1000 },
+        "cashBalance": { "type": "number" },
+        "realizedPnl": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "startingCapital", "cashBalance", "realizedPnl", "currency", "createdAt", "updatedAt"]
+    },
+    "PaperOrder": {
+      "title": "PaperOrder",
+      "description": "Individual simulated equity order placed within a user's paper trading desk.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "accountId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "side": { "type": "string", "enum": ["BUY", "SELL"] },
+        "orderType": { "type": "string", "enum": ["MARKET", "LIMIT", "STOP", "STOP_LIMIT"] },
+        "product": { "type": "string", "enum": ["CNC", "MIS"] },
+        "quantity": { "type": "number", "minimum": 1 },
+        "price": { "type": "number" },
+        "triggerPrice": { "type": "number" },
+        "avgFillPrice": { "type": "number" },
+        "filledQuantity": { "type": "number" },
+        "status": { "type": "string", "enum": ["OPEN", "FILLED", "CANCELLED", "REJECTED"] },
+        "stopLoss": { "type": "number" },
+        "target": { "type": "number" },
+        "patternTag": { "type": "string" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "sourceMode": { "type": "string", "enum": ["LIVE", "REPLAY"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "accountId", "symbol", "side", "orderType", "product", "quantity", "status", "createdAt", "updatedAt"]
+    },
+    "PaperPosition": {
+      "title": "PaperPosition",
+      "description": "Open or closed virtual position derived from paper fills.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "accountId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "product": { "type": "string", "enum": ["CNC", "MIS"] },
+        "quantity": { "type": "number" },
+        "avgEntryPrice": { "type": "number" },
+        "realizedPnl": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "target": { "type": "number" },
+        "patternTag": { "type": "string" },
+        "openedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "accountId", "symbol", "product", "quantity", "avgEntryPrice", "realizedPnl", "openedAt", "updatedAt"]
+    },
+    "BacktestRun": {
+      "title": "BacktestRun",
+      "description": "Saved historical strategy backtest configuration and summary metrics.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string", "maxLength": 100 },
+        "config": { "type": "object" },
+        "metrics": { "type": "object" },
+        "tradeCount": { "type": "number" },
+        "provenance": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "config", "metrics", "tradeCount", "createdAt"]
+    },
+    "TickArchive": {
+      "title": "TickArchive",
+      "description": "Server-recorded intraday tick and depth archive metadata. Read-only to clients.",
+      "type": "object",
+      "properties": {
+        "symbol": { "type": "string" },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "resolution": { "type": "string", "enum": ["TICK", "5S", "10S", "15S", "30S", "45S", "1m"] },
+        "tickCount": { "type": "number" },
+        "firstTs": { "type": "number" },
+        "lastTs": { "type": "number" },
+        "byteSize": { "type": "number" },
+        "sha256": { "type": "string" },
+        "hasDepth50": { "type": "boolean" },
+        "source": { "type": "string" },
+        "driveFileId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["symbol", "date", "resolution", "tickCount", "firstTs", "lastTs", "byteSize", "sha256", "hasDepth50", "source"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Non-secret display preferences, default paper capital, and Google Drive backup folder reference. Never stores brokerage secrets or access tokens.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "defaultResolution": { "type": "string" },
+        "defaultCapital": { "type": "number", "minimum": 1000 },
+        "defaultRiskPct": { "type": "number", "minimum": 0.1, "maximum": 10 },
+        "defaultUniverse": { "type": "string" },
+        "driveFolderId": { "type": "string" },
+        "driveFolderName": { "type": "string" },
+        "compactTables": { "type": "boolean" },
+        "showFallbackBanner": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "theme", "defaultCapital", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/watchlists/{watchlistId}": {
+      "schema": { "$ref": "#/entities/Watchlist" },
+      "description": "Flat owner-scoped watchlists (read/write only when resource.data.ownerId == request.auth.uid)."
+    },
+    "/savedScreens/{screenId}": {
+      "schema": { "$ref": "#/entities/SavedScreen" },
+      "description": "Flat owner-scoped saved screener presets."
+    },
+    "/paperAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/PaperAccount" },
+      "description": "Flat owner-scoped paper trading accounts."
+    },
+    "/paperOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/PaperOrder" },
+      "description": "Flat owner-scoped paper trading orders."
+    },
+    "/paperPositions/{positionId}": {
+      "schema": { "$ref": "#/entities/PaperPosition" },
+      "description": "Flat owner-scoped paper trading positions."
+    },
+    "/backtestRuns/{runId}": {
+      "schema": { "$ref": "#/entities/BacktestRun" },
+      "description": "Flat owner-scoped backtest run records."
+    },
+    "/tickArchives/{archiveId}": {
+      "schema": { "$ref": "#/entities/TickArchive" },
+      "description": "Server-owned tick archive catalog; authenticated users may read, client writes denied (allow write: if false)."
+    },
+    "/userSettings/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Owner-scoped non-secret preferences keyed by auth UID. Raw brokerage credentials and tokens are strictly prohibited."
+    }
+  }
+}
